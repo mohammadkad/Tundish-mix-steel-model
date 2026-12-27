@@ -1,0 +1,85 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tundish mix steel model</title>
+<style>
+body{margin:0;padding:16px;background:#1d2730;color:#e8edf0;font:14px "Segoe UI",sans-serif}
+h1{font-size:22px;margin:0 0 10px}main{display:grid;grid-template-columns:300px 1fr;gap:16px}
+section{min-width:0}canvas{width:100%;background:#131b22;display:block;margin-bottom:10px}
+label{display:flex;justify-content:space-between;margin:3px 0}input,select,textarea,button{font:inherit}
+input[type=number]{width:90px}textarea{width:100%;height:220px;box-sizing:border-box;font-family:monospace}
+table{border-collapse:collapse;width:100%;margin-bottom:12px}td,th{border-bottom:1px solid #3a4a57;padding:3px 6px;text-align:right}
+.bad{color:#ff7a59;font-weight:600}@media(max-width:800px){main{grid-template-columns:1fr}}
+</style>
+<h1>Tundish mix steel model</h1>
+<main><section>
+<div id="form"></div>
+<p>Heats, strands, K values and formulas</p><textarea id="json"></textarea>
+<button id="run">Run simulation</button><p id="msg" class="bad" role="alert"></p>
+</section><section>
+<p><button id="play">Play</button>
+<select id="speed" aria-label="Playback speed"><option value="1">1×</option><option value="10">10×</option><option value="60" selected>60×</option><option value="300">300×</option><option value="1000">1000×</option></select>
+<select id="box" aria-label="Box"></select>
+<input id="pos" type="range" min="0" value="0" style="width:45%" aria-label="Time"></p>
+<canvas id="plant" width="900" height="360"></canvas>
+<canvas id="chart" width="900" height="220"></canvas>
+<div id="calc"></div><div style="overflow-x:auto"><table id="chem"></table><table id="ev"></table></div>
+</section></main>
+<script>
+const D={{cfg|tojson}},$=id=>document.getElementById(id);
+const NAMES={op_weight:"Operating weight, kg",min_weight:"Weight at ladle open, kg",fill_rate:"Max ladle flow, kg/s",dt:"Sample step, s",density:"Steel density, kg/m³",mix_start:"Mix start, %",heat_sep:"Heat separation, %",mix_end:"Mix end, %",drain_below:"Drain old steel below, %",transition_multiplier:"Transition speed (0.5–2)"};
+for(const k in NAMES)$("form").insertAdjacentHTML("beforeend",`<label>${NAMES[k]}<input type="number" step="any" id="${k}" value="${D.tundish[k]}"></label>`);
+const {tundish,...rest}=D;$("json").value=JSON.stringify(rest,null,1);
+let R,C,pos=0,playing=false,last=0;
+const col=p=>`hsl(${210-190*p/100} 80% 52%)`;
+async function run(){
+ $("msg").textContent="";
+ try{
+  C=JSON.parse($("json").value);C.tundish={};for(const k in NAMES)C.tundish[k]=+$(k).value;
+  const r=await fetch("/api/simulate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(C)}),j=await r.json();
+  if(!r.ok)throw Error(j.error);
+  R=j;pos=0;$("pos").max=R.frames.length-1;
+  $("box").innerHTML=C.k.map((_,i)=>`<option value="${i}">Box ${i+1}</option>`).join("");
+  $("ev").innerHTML="<tr><th>Heat<th>Strand<th>Event<th>Time, s<th>At mould, m<th>At cut zone, m</tr>"+R.events.map(e=>`<tr><td>${e.heat}<td>${e.strand}<td>${e.event}<td>${e.time}<td>${e.mould_m}<td>${e.cut_m}`).join("");
+  draw();
+ }catch(e){$("msg").textContent=e.message}
+}
+function draw(){
+ const i=Math.floor(pos),f=R.frames[i],n=C.k.length,bw=800/n,b=+$("box").value,old=C.heats[f.h-1],nw=C.heats[f.h];
+ $("pos").value=i;
+ let g=$("plant").getContext("2d");g.clearRect(0,0,900,360);g.font="14px sans-serif";g.textAlign="center";
+ const text=(s,x,y)=>{g.fillStyle="#fff";g.fillText(s,x,y)};
+ g.fillStyle="#56646f";g.fillRect(390,10,120,60);g.fillStyle=col(100);
+ const lh=50*f.ladle/nw.ladle_weight;g.fillRect(395,65-lh,110,lh);
+ if(f.qin>0)g.fillRect(446,70,8,50);
+ text(`${nw.id} ${nw.grade}: ${(f.ladle/1000).toFixed(1)} t`,620,40);
+ f.boxes.forEach((x,j)=>{
+  const h=Math.min(100,100*x[1]*n/C.tundish.op_weight),X=50+j*bw;
+  g.fillStyle=col(x[0]);g.fillRect(X,220-h,bw-2,h);
+  g.strokeStyle=j==b?"#fff":"#56646f";g.strokeRect(X,120,bw-2,100);
+  text(`Box ${j+1}: ${x[0]}% new`,X+bw/2,113)});
+ C.strands.forEach((s,j)=>{
+  const X=50+(s.box-1)*bw+bw/2-10;
+  for(let y=0;y<100;y++){
+   const at=f.cast[j]-s.length*y/100;let k=i;while(k>0&&R.frames[k].cast[j]>at)k--;
+   g.fillStyle=col(R.frames[k].h==f.h?R.frames[k].boxes[s.box-1][0]:R.frames[k].h<f.h?0:100);g.fillRect(X,225+y*1.1,20,2)}
+  text(`S${j+1}: ${f.cast[j]} m`,X+10,352)});
+ g=$("chart").getContext("2d");g.clearRect(0,0,900,220);
+ const N=R.frames.length,X=k=>40+850*k/(N-1),Y=p=>200-1.8*p;
+ g.font="12px sans-serif";g.fillStyle="#aab";[0,50,100].forEach(p=>g.fillText(p+"%",5,Y(p)));
+ g.fillText("New steel in selected box (line) and tundish weight (grey)",50,14);
+ const line=(c,fn)=>{g.strokeStyle=c;g.beginPath();R.frames.forEach((q,k)=>{k&&q.h==R.frames[k-1].h?g.lineTo(X(k),Y(fn(q))):g.moveTo(X(k),Y(fn(q)))});g.stroke()};
+ line("#7d8b96",q=>100*q.w/C.tundish.op_weight);line("#ffb347",q=>q.boxes[b][0]);
+ g.fillStyle="#fff";g.fillRect(X(i),20,1,180);
+ const x=f.boxes[b],p=x[0]/100,[lo,hi]=R.transitions[f.h-1];
+ $("calc").innerHTML=`<p>Time ${f.t} s, ${old.grade} to ${nw.grade}<br>Q<sub>IN</sub> = ΔM<sub>T</sub>/Δt + Q<sub>T</sub> = ${(f.qin-f.qout).toFixed(2)} + ${f.qout} = <b>${f.qin} kg/s</b> (M<sub>T</sub> ${f.w} kg)<br>Q<sub>${b+1},IN</sub> = K·Q<sub>IN</sub> = ${C.k[b]} × ${f.qin} = <b>${(C.k[b]*f.qin).toFixed(2)} kg/s</b><br>Physical mix: <b>${x[2]?"present":"not present"}</b>. Chemistry: <b class="${x[3]?"bad":""}">${["good for both heats","bad for old, good for new","good for old, bad for new","bad for both heats"][x[3]]}</b><br>Old grade is lost above ${lo.toFixed(1)}% new; new grade is reached at ${hi.toFixed(1)}%.</p>`;
+ const val={},m=C.heats;for(const k in old.el)val[k.toUpperCase()]=old.el[k][1]*(1-p)+nw.el[k][1]*p;
+ for(const q of C.formulas){const ev=s=>Function(...Object.keys(val).filter(k=>/^\w+$/.test(k)),"return "+String(s).toUpperCase())(...Object.keys(val).filter(k=>/^\w+$/.test(k)).map(k=>val[k]));const d=ev(q.den??1);val[q.name]=(d?ev(q.num)/d:0)+(q.offset||0)}
+ const cell=(k,h)=>{const[a,z]=R.limits[h][k],out=val[k]<a-1e-9||val[k]>z+1e-9;return`<td class="${out?"bad":""}">${+a.toFixed(3)} to ${+z.toFixed(3)}${out?" ✗":" ✓"}`};
+ $("chem").innerHTML=`<tr><th>Element or formula<th>Box ${b+1} value<th>${old.grade} range<th>${nw.grade} range</tr>`+Object.keys(val).map(k=>`<tr><td>${k}<td>${val[k].toFixed(4)}${cell(k,f.h-1)}${cell(k,f.h)}`).join("");
+}
+function tick(now){
+ if(playing&&R){pos=Math.min(R.frames.length-1,pos+(now-last)/1000*$("speed").value/C.tundish.dt);draw();if(pos>=R.frames.length-1)toggle()}
+ last=now;requestAnimationFrame(tick)}
+function toggle(){playing=!playing;if(playing&&pos>=R.frames.length-1)pos=0;$("play").textContent=playing?"Pause":"Play"}
+$("play").onclick=()=>R&&toggle();$("pos").oninput=e=>{pos=+e.target.value;draw()};$("box").onchange=draw;$("run").onclick=run;
+run();requestAnimationFrame(tick);
+</script>
